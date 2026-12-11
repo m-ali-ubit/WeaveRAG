@@ -1,0 +1,130 @@
+name: weaverag-dev
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+x-backend: &backend
+  image: weaverag-backend:0.1.0
+  build:
+    context: ..
+    dockerfile: deploy/backend.Dockerfile
+  environment:
+    WEAVERAG_ENVIRONMENT: development
+    WEAVERAG_MOCK_MODE: "true"
+    WEAVERAG_DATABASE_URL: postgresql+psycopg://weaverag:${POSTGRES_PASSWORD:?Run make docker-init first}@db:5432/weaverag
+    WEAVERAG_REDIS_URL: redis://redis:6379/0
+    WEAVERAG_PUBLIC_ORIGIN: http://localhost:8080
+  init: true
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 512m
+  cpus: 1.0
+  pids_limit: 128
+  stop_grace_period: 30s
+  logging: *logging
+  networks: [private]
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.0-pg17
+    environment:
+      POSTGRES_DB: weaverag
+      POSTGRES_USER: weaverag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run make docker-init first}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U weaverag -d weaverag"]
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 20
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    networks: [private]
+    logging: *logging
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 30s
+  redis:
+    image: redis:7.4.3-alpine
+    command: [redis-server, --appendonly, "yes", --maxmemory, 192mb, --maxmemory-policy, noeviction]
+    volumes: [redis_data:/data]
+    networks: [private]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    logging: *logging
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    stop_grace_period: 30s
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: [alembic, -c, alembic.ini, upgrade, head]
+    healthcheck: {disable: true}
+    depends_on:
+      db: {condition: service_healthy}
+  api:
+    <<: *backend
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+  worker:
+    <<: *backend
+    command: [celery, -A, app.jobs.celery, worker, --hostname=worker@%h, --loglevel=WARNING, --concurrency=2]
+    healthcheck:
+      test: [CMD-SHELL, 'celery -A app.jobs.celery inspect ping --destination "worker@$$(hostname)" --timeout 5']
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 5
+    depends_on:
+      api: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  scheduler:
+    <<: *backend
+    command: [celery, -A, app.jobs.celery, beat, --loglevel=WARNING, --schedule=/tmp/celerybeat-schedule, --pidfile=/tmp/celerybeat.pid]
+    healthcheck:
+      test: [CMD, python, -c, "import os; from pathlib import Path; os.kill(int(Path('/tmp/celerybeat.pid').read_text()), 0)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    depends_on:
+      api: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  web:
+    image: weaverag-web:0.1.0
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      api: {condition: service_healthy}
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [edge, private]
+    logging: *logging
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+
+networks:
+  edge:
+  private: {internal: true}
+volumes:
+  postgres_data:
+  redis_data:

@@ -1,0 +1,1 @@
+from app.adapters.providers import DemoExtractiveProvider as DemoExtractiveProvider

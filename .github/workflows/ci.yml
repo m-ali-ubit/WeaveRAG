@@ -1,0 +1,49 @@
+name: verify
+on: [push, pull_request]
+jobs:
+  foundation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - run: make setup
+      - run: make test
+      - run: make migrate
+      - run: make types && git diff --exit-code docs/openapi.json frontend/src/generated/api.ts
+      - run: npx --prefix frontend playwright install --with-deps chromium
+      - run: |
+          make api > /tmp/weaverag-api.log 2>&1 &
+          npm test --prefix frontend
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Initialize local credentials and validate Compose
+        run: make docker-config
+      - name: Lint Dockerfiles
+        run: docker run --rm -v "$PWD:/work:ro" -w /work hadolint/hadolint:v2.12.0-alpine deploy/backend.Dockerfile deploy/web.Dockerfile
+      - name: Build and start all services
+        run: make docker-up
+      - name: Exercise real container integrations
+        run: make docker-smoke
+      - name: Verify API replacement and proxy discovery
+        run: |
+          docker compose --env-file deploy/.env -f deploy/compose.yaml up --detach --no-deps --force-recreate --wait api
+          make docker-smoke
+      - name: Scan application images for high and critical vulnerabilities
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.65.0 image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed weaverag-backend:0.1.0
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.65.0 image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed weaverag-web:0.1.0
+      - name: Container state and logs
+        if: always()
+        run: |
+          docker compose --env-file deploy/.env -f deploy/compose.yaml ps --all
+          docker compose --env-file deploy/.env -f deploy/compose.yaml logs --no-color --tail=200
+      - name: Stop CI stack and remove disposable volumes
+        if: always()
+        run: docker compose --env-file deploy/.env -f deploy/compose.yaml down --volumes

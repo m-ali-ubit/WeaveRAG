@@ -1,0 +1,8 @@
+@media(max-width:760px){
+  .sidebar .profile{flex-direction:column;gap:8px}
+  .sidebar .profile>button{display:block;padding:7px}
+  .composer-options{flex:1;min-width:0;flex-wrap:wrap;gap:3px 9px}
+  .composer-options label{min-width:0;max-width:100%}
+  .composer-options .option-divider{display:none}
+  .composer .send{flex-shrink:0}
+}
